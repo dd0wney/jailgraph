@@ -50,6 +50,7 @@ const (
 	traceMapConnStats       = "conn_stats"
 	traceMapEvents          = "events"
 	traceMapLauncher        = "launcher"
+	traceMapResolverStats   = "resolver_stats"
 	traceMapSeen            = "seen"
 	traceMapSeenCaps        = "seen_caps"
 	traceMapTracked         = "tracked"
@@ -127,14 +128,15 @@ type traceProgramSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type traceMapSpecs struct {
-	ConnStats  *ebpf.MapSpec `ebpf:"conn_stats"`
-	Events     *ebpf.MapSpec `ebpf:"events"`
-	Launcher   *ebpf.MapSpec `ebpf:"launcher"`
-	Seen       *ebpf.MapSpec `ebpf:"seen"`
-	SeenCaps   *ebpf.MapSpec `ebpf:"seen_caps"`
-	Tracked    *ebpf.MapSpec `ebpf:"tracked"`
-	WritePaths *ebpf.MapSpec `ebpf:"write_paths"`
-	WriteStats *ebpf.MapSpec `ebpf:"write_stats"`
+	ConnStats     *ebpf.MapSpec `ebpf:"conn_stats"`
+	Events        *ebpf.MapSpec `ebpf:"events"`
+	Launcher      *ebpf.MapSpec `ebpf:"launcher"`
+	ResolverStats *ebpf.MapSpec `ebpf:"resolver_stats"`
+	Seen          *ebpf.MapSpec `ebpf:"seen"`
+	SeenCaps      *ebpf.MapSpec `ebpf:"seen_caps"`
+	Tracked       *ebpf.MapSpec `ebpf:"tracked"`
+	WritePaths    *ebpf.MapSpec `ebpf:"write_paths"`
+	WriteStats    *ebpf.MapSpec `ebpf:"write_stats"`
 }
 
 // traceVariableSpecs contains global variables before they are loaded into the kernel.
@@ -163,14 +165,15 @@ func (o *traceObjects) Close() error {
 //
 // It can be passed to loadTraceObjects or ebpf.CollectionSpec.LoadAndAssign.
 type traceMaps struct {
-	ConnStats  *ebpf.Map `ebpf:"conn_stats"`
-	Events     *ebpf.Map `ebpf:"events"`
-	Launcher   *ebpf.Map `ebpf:"launcher"`
-	Seen       *ebpf.Map `ebpf:"seen"`
-	SeenCaps   *ebpf.Map `ebpf:"seen_caps"`
-	Tracked    *ebpf.Map `ebpf:"tracked"`
-	WritePaths *ebpf.Map `ebpf:"write_paths"`
-	WriteStats *ebpf.Map `ebpf:"write_stats"`
+	ConnStats     *ebpf.Map `ebpf:"conn_stats"`
+	Events        *ebpf.Map `ebpf:"events"`
+	Launcher      *ebpf.Map `ebpf:"launcher"`
+	ResolverStats *ebpf.Map `ebpf:"resolver_stats"`
+	Seen          *ebpf.Map `ebpf:"seen"`
+	SeenCaps      *ebpf.Map `ebpf:"seen_caps"`
+	Tracked       *ebpf.Map `ebpf:"tracked"`
+	WritePaths    *ebpf.Map `ebpf:"write_paths"`
+	WriteStats    *ebpf.Map `ebpf:"write_stats"`
 }
 
 func (m *traceMaps) Close() error {
@@ -178,6 +181,7 @@ func (m *traceMaps) Close() error {
 		m.ConnStats,
 		m.Events,
 		m.Launcher,
+		m.ResolverStats,
 		m.Seen,
 		m.SeenCaps,
 		m.Tracked,

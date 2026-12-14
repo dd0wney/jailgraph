@@ -58,3 +58,11 @@ func TestNtohs(t *testing.T) {
 		t.Errorf("ntohs(0xBB01) = %d, want 443", got)
 	}
 }
+
+func TestResolverToBehavior(t *testing.T) {
+	be := resolverToBehavior(4242, 7)
+	if be.Kind != collector.EventResolverContact || be.PID != 4242 ||
+		be.Resolver != "systemd-resolved" || be.ResolverCount != 7 {
+		t.Errorf("resolverToBehavior = %+v", be)
+	}
+}

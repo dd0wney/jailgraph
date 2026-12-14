@@ -76,6 +76,21 @@ func connToBehavior(k connKey, s connStat) collector.BehaviorEvent {
 	}
 }
 
+// resolverSystemd names the local resolver service whose socket the kernel hook
+// matches (/run/systemd/resolve/io.systemd.Resolve).
+const resolverSystemd = "systemd-resolved"
+
+// resolverToBehavior converts one folded resolver-contact record (tgid, count)
+// into a decoded BehaviorEvent.
+func resolverToBehavior(tgid uint32, count uint64) collector.BehaviorEvent {
+	return collector.BehaviorEvent{
+		Kind:          collector.EventResolverContact,
+		PID:           int32(tgid),
+		Resolver:      resolverSystemd,
+		ResolverCount: int64(count),
+	}
+}
+
 // ntohs converts a network-byte-order 16-bit value (as read raw from the kernel
 // sockaddr) to host order. The kernel stores the port big-endian regardless of
 // host endianness.

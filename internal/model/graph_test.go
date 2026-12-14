@@ -285,3 +285,52 @@ func TestEventToGraph_FileActivityIsPerRunNodeWithNoProcessLeak(t *testing.T) {
 		t.Errorf("edge = %+v, want PART_OF %s -> %s", edges[0], wantKey, RunKey("runX"))
 	}
 }
+
+func TestEventToGraph_ResolverContact(t *testing.T) {
+	e := collector.BehaviorEvent{
+		Kind: collector.EventResolverContact, PID: 100, Resolver: "systemd-resolved", ResolverCount: 3,
+	}
+	nodes, edges := EventToGraph("run1", e)
+	rk := ResolverKey("systemd-resolved")
+	if rk != "resolver:systemd-resolved" {
+		t.Fatalf("ResolverKey = %q", rk)
+	}
+	n := 0
+	for _, nd := range nodes {
+		if nd.Key == rk {
+			n++
+			if nd.Labels[0] != LabelResolver || nd.Properties["name"] != "systemd-resolved" || nd.Properties[PropKey] != rk {
+				t.Errorf("Resolver node wrong: %v", nd)
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("want exactly one Resolver node, got %d; nodes=%v", n, nodes)
+	}
+	found := 0
+	for _, ed := range edges {
+		if ed.Type == EdgeResolvedVia && ed.FromKey == ProcessKey("run1", 100) && ed.ToKey == rk {
+			found++
+			if ed.Properties["count"] != int64(3) {
+				t.Errorf("RESOLVED_VIA count = %v, want 3", ed.Properties["count"])
+			}
+		}
+	}
+	if found != 1 {
+		t.Errorf("want one RESOLVED_VIA edge, got %d; edges=%v", found, edges)
+	}
+}
+
+func TestEventToGraph_ResolverContactZeroCountIsOne(t *testing.T) {
+	e := collector.BehaviorEvent{Kind: collector.EventResolverContact, PID: 100, Resolver: "systemd-resolved"}
+	_, edges := EventToGraph("run1", e)
+	for _, ed := range edges {
+		if ed.Type == EdgeResolvedVia {
+			if ed.Properties["count"] != int64(1) {
+				t.Errorf("count = %v, want 1", ed.Properties["count"])
+			}
+			return
+		}
+	}
+	t.Errorf("no RESOLVED_VIA edge; edges=%v", edges)
+}

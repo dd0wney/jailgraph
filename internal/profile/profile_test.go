@@ -353,3 +353,25 @@ func contains(s []string, v string) bool {
 	}
 	return false
 }
+
+func TestUnion_MergesResolvers(t *testing.T) {
+	a := Behavior{Resolvers: []string{"systemd-resolved"}}
+	b := Behavior{Resolvers: []string{"systemd-resolved", "other"}}
+	u := Union("r1,r2", a, b)
+	if len(u.Resolvers) != 2 || u.Resolvers[0] != "other" || u.Resolvers[1] != "systemd-resolved" {
+		t.Errorf("Resolvers = %v, want sorted de-duplicated [other systemd-resolved]", u.Resolvers)
+	}
+}
+
+func TestRenderFirejail_ResolverOnlyCountsAsNetworkObserved(t *testing.T) {
+	b := sampleBehavior()
+	b.Resolvers = []string{"systemd-resolved"} // no Endpoints, no Domains
+	out := RenderFirejail(b)
+	if !strings.Contains(out, "network egress WAS observed") {
+		t.Errorf("a resolver contact must count as network use; got:\n%s", out)
+	}
+	// Control: the same behavior without Resolvers must stay network-blind.
+	if strings.Contains(RenderFirejail(sampleBehavior()), "network egress WAS observed") {
+		t.Error("control: behavior with no network evidence must not claim egress")
+	}
+}

@@ -436,6 +436,19 @@ func (c *ebpfCollector) finalize(ctx context.Context) {
 		c.emitErr(fmt.Errorf("iterate conn_stats map: %w", err))
 	}
 
+	// Materialize folded resolver contacts: one EventResolverContact per process.
+	var rtgid uint32
+	var rcount uint64
+	rit := c.objs.ResolverStats.Iterate()
+	for rit.Next(&rtgid, &rcount) {
+		be := resolverToBehavior(rtgid, rcount)
+		be.Timestamp = time.Now()
+		c.emit(be)
+	}
+	if err := rit.Err(); err != nil {
+		c.emitErr(fmt.Errorf("iterate resolver_stats map: %w", err))
+	}
+
 	// Emit folded DNS queries: one EventDNS per (process, name) with its count.
 	for k, count := range c.dnsAgg {
 		c.emit(collector.BehaviorEvent{

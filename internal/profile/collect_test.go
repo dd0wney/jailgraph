@@ -230,3 +230,20 @@ func TestCollect_TolerantOfMalformedProperties(t *testing.T) {
 		t.Errorf("malformed neighbors should be skipped, got %+v", b)
 	}
 }
+
+func TestCollect_Resolvers(t *testing.T) {
+	g := stubGraph{
+		runs:  []*graphdb.NodeResponse{runNode()},
+		procs: []*graphdb.NodeResponse{procNode()},
+		neighbors: []*graphdb.NodeResponse{
+			{ID: 32, Labels: []string{model.LabelResolver}, Properties: map[string]any{"name": "systemd-resolved"}},
+		},
+	}
+	b, err := Collect(context.Background(), g, "r1", 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(b.Resolvers) != 1 || b.Resolvers[0] != "systemd-resolved" {
+		t.Errorf("Resolvers = %v, want [systemd-resolved]", b.Resolvers)
+	}
+}

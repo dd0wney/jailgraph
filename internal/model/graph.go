@@ -174,6 +174,24 @@ func EventToGraph(runID string, e collector.BehaviorEvent) ([]Node, []Edge) {
 			Properties: map[string]any{"count": count},
 		})
 
+	case collector.EventResolverContact:
+		// The collector pre-folds contacts per process, so one RESOLVED_VIA edge
+		// exists per (process, resolver) with the full count.
+		rk := ResolverKey(e.Resolver)
+		nodes = append(nodes, Node{
+			Key:        rk,
+			Labels:     []string{LabelResolver},
+			Properties: map[string]any{"name": e.Resolver, PropKey: rk},
+		})
+		count := e.ResolverCount
+		if count == 0 {
+			count = 1
+		}
+		edges = append(edges, Edge{
+			Type: EdgeResolvedVia, FromKey: procKey, ToKey: rk,
+			Properties: map[string]any{"count": count},
+		})
+
 	case collector.EventSpawn, collector.EventSyscall:
 		// Process node + INVOKED (above) already capture these; the SPAWNED edge
 		// is derived from PPID linkage, not the clone notification.

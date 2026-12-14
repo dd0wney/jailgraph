@@ -64,6 +64,7 @@ func Collect(ctx context.Context, client GraphClient, runID string, pageLimit in
 	nsSet := map[string]struct{}{}
 	endpointSet := map[string]struct{}{}
 	domainSet := map[string]struct{}{}
+	resolverSet := map[string]struct{}{}
 	for _, p := range procs {
 		key, _ := p.Properties[model.PropKey].(string)
 		if !strings.HasPrefix(key, procPrefix) {
@@ -74,7 +75,7 @@ func Collect(ctx context.Context, client GraphClient, runID string, pageLimit in
 			return b, fmt.Errorf("traverse process %d: %w", p.ID, err)
 		}
 		for _, n := range neighbors {
-			bucket(n, b.Syscalls, fileSet, binSet, capSet, nsSet, endpointSet, domainSet)
+			bucket(n, b.Syscalls, fileSet, binSet, capSet, nsSet, endpointSet, domainSet, resolverSet)
 		}
 	}
 	b.Files = sortedKeys(fileSet)
@@ -83,11 +84,12 @@ func Collect(ctx context.Context, client GraphClient, runID string, pageLimit in
 	b.Namespaces = sortedKeys(nsSet)
 	b.Endpoints = sortedKeys(endpointSet)
 	b.Domains = sortedKeys(domainSet)
+	b.Resolvers = sortedKeys(resolverSet)
 	return b, nil
 }
 
 // bucket sorts a traversed neighbor into the right behavior set by its label.
-func bucket(n *graphdb.NodeResponse, syscalls map[string]bool, files, bins, caps, namespaces, endpoints, domains map[string]struct{}) {
+func bucket(n *graphdb.NodeResponse, syscalls map[string]bool, files, bins, caps, namespaces, endpoints, domains, resolvers map[string]struct{}) {
 	if len(n.Labels) == 0 {
 		return
 	}
@@ -121,6 +123,10 @@ func bucket(n *graphdb.NodeResponse, syscalls map[string]bool, files, bins, caps
 	case model.LabelDomain:
 		if name, _ := n.Properties["name"].(string); name != "" {
 			domains[name] = struct{}{}
+		}
+	case model.LabelResolver:
+		if name, _ := n.Properties["name"].(string); name != "" {
+			resolvers[name] = struct{}{}
 		}
 	}
 }

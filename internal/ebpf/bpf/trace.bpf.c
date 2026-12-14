@@ -124,8 +124,9 @@ struct {
 
 // conn_stats: (tgid, family, dport, daddr) -> attempt count + protocol. Egress
 // connections are folded IN-KERNEL like write_stats/seen (never streamed): a
-// beaconing loop must not flood the ringbuf. Read out at teardown. Phase 1 is
-// AF_INET/AF_INET6 only (AF_UNIX is local IPC, skipped). Records connect
+// beaconing loop must not flood the ringbuf. Read out at teardown. Egress is
+// AF_INET/AF_INET6 only; AF_UNIX is local IPC and only the systemd-resolved
+// socket is recorded (see resolver_stats). Records connect
 // ATTEMPTS (the hook fires pre-connect), which is the C2 signal regardless of
 // success.
 struct conn_key {
@@ -147,8 +148,24 @@ struct {
 	__type(value, struct conn_stat);
 } conn_stats SEC(".maps");
 
+// resolver_stats: tgid -> connects to the systemd-resolved socket. On hosts with
+// systemd-resolved, glibc getaddrinfo() sends no DNS packet from the traced
+// process: it connects to this Unix socket and the daemon (untraced) queries.
+// Folded in-kernel like conn_stats so a connect loop cannot flood the ringbuf.
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 1 << 12);
+	__type(key, __u32);
+	__type(value, __u64);
+} resolver_stats SEC(".maps");
+
+#define AF_UNIX  1
 #define AF_INET  2
 #define AF_INET6 10
+
+// The resolver socket path is 39 characters; the 40th byte is its NUL, which
+// stops a longer path with the same prefix from matching.
+#define RESOLVER_PATH_LEN 40
 
 SEC("raw_tracepoint/sys_enter")
 int handle_sys_enter(struct bpf_raw_tracepoint_args *ctx)
@@ -397,8 +414,37 @@ int BPF_PROG(handle_connect, struct socket *sock, struct sockaddr *address, int 
 
 	__u16 family = 0;
 	bpf_probe_read_kernel(&family, sizeof(family), &address->sa_family);
+	if (family == AF_UNIX) {
+		// Only the systemd-resolved socket is recorded. Every other AF_UNIX
+		// connect stays out of scope.
+		const char want[RESOLVER_PATH_LEN] = "/run/systemd/resolve/io.systemd.Resolve";
+		char path[RESOLVER_PATH_LEN] = {};
+		struct sockaddr_un *sun = (struct sockaddr_un *)address;
+		// This hook runs before the kernel NUL-terminates the path, and only
+		// addrlen bytes of the kernel copy are initialised. A caller may omit the
+		// NUL (plen == 39) or pass the whole struct (plen > 39, NUL inside).
+		int plen = addrlen - (int)__builtin_offsetof(struct sockaddr_un, sun_path);
+		if (plen < RESOLVER_PATH_LEN - 1)
+			return 0;
+		bpf_probe_read_kernel(path, sizeof(path), &sun->sun_path);
+		if (plen > RESOLVER_PATH_LEN - 1 && path[RESOLVER_PATH_LEN - 1] != 0)
+			return 0; // a longer path with the same prefix
+		#pragma unroll
+		for (int i = 0; i < RESOLVER_PATH_LEN - 1; i++) {
+			if (path[i] != want[i])
+				return 0;
+		}
+		__u64 *cnt = bpf_map_lookup_elem(&resolver_stats, &tgid);
+		if (cnt) {
+			*cnt += 1;
+		} else {
+			__u64 one = 1;
+			bpf_map_update_elem(&resolver_stats, &tgid, &one, BPF_ANY);
+		}
+		return 0;
+	}
 	if (family != AF_INET && family != AF_INET6)
-		return 0; // AF_UNIX and others are out of phase-1 scope
+		return 0; // other families are out of scope
 
 	struct conn_key k = {};
 	k.tgid = tgid;
