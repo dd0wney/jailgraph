@@ -123,6 +123,24 @@ capture is phase 2.)
 
 ---
 
+### 5. systemd-resolved: getaddrinfo() sends no DNS from the traced process
+
+On hosts whose `/etc/nsswitch.conf` puts `resolve` before `dns` (Fedora and
+Ubuntu defaults), glibc `getaddrinfo()` asks systemd-resolved over the Unix
+socket `/run/systemd/resolve/io.systemd.Resolve`. The daemon (untraced) sends
+the DNS query, so the traced process emits no UDP :53 packet and no :Domain
+node appears. Confirmed 2026-12-14 with strace: `curl` connects only to that
+socket; `dig` (control) sends UDP to 127.0.0.53:53.
+
+Before the fix this made `malware` fire "public egress with no DNS" on every
+ordinary client (a plain `curl https://example.com` under sudo scored
+CRITICAL). The connect hook now records a connect to that exact socket as
+EventResolverContact -> `:Resolver {name: systemd-resolved}` + RESOLVED_VIA,
+and the network category treats it as name resolution. It gives no names:
+the planned getaddrinfo uprobe is what restores :Domain nodes on such hosts.
+`TestEBPF_ResolverContact` covers it (exact path with and without NUL = 1
+event; another Unix socket and a longer path = 0 events). nscd is not covered.
+
 ## Functional validation scenarios
 
 Run these after confirming (or fixing) the risks above. Each targets one
@@ -131,9 +149,19 @@ piece of the spec (N1–N4, malware network axis, anomaly endpoints dimension).
 ### 1. Connect + DNS end-to-end
 - Run: `sudo /tmp/jgws/jailgraph-bin learn --collector ebpf -- curl -s https://example.com`
 - Then: `jailgraph anomaly --run <id>` / `jailgraph malware --run <id>`
-- Expect in graphdb: an :Endpoint node (example.com's IP, port 443, proto tcp),
-  a :Domain node (example.com), a RESOLVED edge and a CONNECTED edge from the
-  curl process. `jailgraph profile --run <id>` lists the endpoint.
+- Expect in graphdb: an :Endpoint node (example.com's IP, port 443) and a
+  CONNECTED edge from the curl process. On a systemd-resolved host (risk #5)
+  expect a :Resolver node and RESOLVED_VIA edge, NOT a :Domain node; on a host
+  where the process sends its own DNS, expect a :Domain node and RESOLVED edge.
+  `jailgraph profile --run <id>` lists the endpoint.
+- Result 2026-12-14 (kernel 7.3.8, systemd-resolved): curl gave 4 endpoints,
+  0 :Domain, and (after the risk #5 fix) `resolver:systemd-resolved`; malware
+  no longer fires `network`. `dig +short example.com` gave `domain:example.com`
+  and an endpoint 127.0.0.53:53, which validates the DNS path end to end.
+- Endpoint `proto` can read `udp` for a TCP destination: glibc's address
+  sorting does a UDP connect() to each candidate first, and the TCP connect
+  shares the same content key (`endpoint:<ip>:<port>`), so the first-seen
+  proto wins. Do not treat `proto` as authoritative.
 - This is also the check for runtime risk #1 above — if the :Domain node is
   missing, do not move on until that's resolved (or explicitly understood).
 
@@ -145,16 +173,20 @@ piece of the spec (N1–N4, malware network axis, anomaly endpoints dimension).
   in-kernel).
 
 ### 3. Raw-IP egress → malware no-DNS signal
-- Run: `sudo /tmp/jgws/jailgraph-bin learn --collector ebpf -- curl -s http://93.184.216.34/`
-  (a public IP literal; no DNS).
+- Run: `sudo /tmp/jgws/jailgraph-bin learn --collector ebpf --api-key "$(cat /tmp/jgws/smoke.key)" -- curl -s -m 5 -o /dev/null http://104.20.23.154/`
+  (a public IP literal; no DNS). 93.184.216.34 no longer serves example.com;
+  any public IP works, since the hook records the connect attempt.
 - Then: `jailgraph malware --run <id>`
-- Expect: an :Endpoint node, NO :Domain node, and a `network` category finding
+- Expect: an :Endpoint node, NO :Domain node, NO :Resolver node for this run,
+  and a `network` category finding
   ("public egress with no DNS resolution"). If the target was launched by a
   suspicious lineage (e.g. a curl-named binary spawning sh), the combination
   verdict escalates to High.
 - Cross-check against risk #1: this scenario's absence of a :Domain node is
   *expected* (no DNS was performed at all), unlike scenario 1 where its
-  absence would be suspicious.
+  absence would be suspicious. This is also the true-positive control for
+  risk #5: if a :Resolver node appears here, the category is suppressed and
+  the fix is too broad.
 
 ### 4. seccomp backend → dimension absent
 - Run the same target under `--collector seccomp`.

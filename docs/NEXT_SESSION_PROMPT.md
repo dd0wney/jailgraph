@@ -27,21 +27,41 @@ TWO open PRs; merge #11 first:
   pre-fix code fails the `ubuf` subtest of TestEBPF_DNSCaptureBothIterKinds,
   d2b4dc1 passes it and every other TestEBPF_* test.
 
-NEXT STEP: the end-to-end scenarios in
-docs/superpowers/plans/2026-07-03-network-capture-validation.md (not yet run).
-1. Recreate /tmp/jgws: rebuild jailgraph-bin, start graphdb on :8080, key in
-   smoke.key (runbook header).
-2. Run the scenarios; confirm the :Domain node for example.com. A clean run
-   with no :Domain node is the silent-failure signature, not "no DNS
-   happened". Check /etc/resolv.conf for v6 nameservers first (the hook is
-   IPv4-transport only).
-3. Then PR #10 is ready to merge.
+  systemd-resolved false positive fixed (runbook risk #5): glibc
+  getaddrinfo() asks systemd-resolved over /run/systemd/resolve/
+  io.systemd.Resolve, so the traced process sends no DNS and `malware` fired
+  "public egress with no DNS" on every normal client (plain curl = CRITICAL).
+  The connect hook now records that socket as :Resolver/RESOLVED_VIA, which
+  suppresses the category. Validated on the box: curl run no longer fires
+  `network`; a pre-fix run still does.
+
+  Scenario 1 done 2026-12-14 (curl: endpoints + :Resolver; dig: :Domain).
+
+NEXT STEP, then PR #10 is ready to merge:
+1. Run scenario 3 (raw-IP curl) in the runbook. It is the true-positive
+   control for the resolver fix: `network` MUST still fire, and the run must
+   have no :Resolver node.
+2. Run scenarios 2 (beacon dedup) and 4 (seccomp -> dimension absent).
+
+NEXT TASK after PR #10: a uprobe on glibc getaddrinfo() to record the queried
+host name in the traced process. It restores :Domain nodes on systemd-resolved
+hosts, and name->IP correlation closes the known evasion (open the resolver
+socket, then dial a hardcoded IP; see publicEgressNoDNS comment).
 
 Box = this workstation (10.10.2.243, hostname `fedora`, kernel 7.3.8). Go is
 /usr/local/go/bin/go. /tmp is cleared between boots, so /tmp/jgws must be
 recreated each time. Only podman is installed (Makefile targets call docker).
 Privileged runs need the YubiKey: compile test binaries unprivileged, run only
-the binary under sudo (runbook header has the commands).
+the binary under sudo (runbook header has the commands). sudo drops
+JAILGRAPH_API_KEY, so pass --api-key "$(cat /tmp/jgws/smoke.key)".
+
+graphdb for the box (built from ../graphdb, which another agent owns):
+`go build -o /tmp/jgws/graphdb-server ./cmd/server` in ../graphdb, then run it
+with JWT_SECRET and ADMIN_PASSWORD set (both required) and
+`-host 127.0.0.1 -port 8080 -data /tmp/jgws/data`. Log in as `admin` at
+POST /auth/login, then create the key at POST /api/v1/apikeys with
+{"name","permissions":["read","write"],"expires_in":<seconds>}. graphdb's
+docs/API.md gives /auth/api-keys and a string expires_in: both are wrong.
 
 Known phase-1 gaps (documented in PR #10, not blockers): unconnected sendto()
 to :53 uncaptured; IPv4 transport only (no udpv6_sendmsg hook); the DNS sample
