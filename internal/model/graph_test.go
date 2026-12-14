@@ -181,6 +181,73 @@ func TestEventToGraph_OpenCarriesMode(t *testing.T) {
 	}
 }
 
+func TestEventToGraph_Connect(t *testing.T) {
+	e := collector.BehaviorEvent{
+		Kind: collector.EventConnect, PID: 100, PPID: 1, Exe: "/usr/bin/curl",
+		DstIP: "93.184.216.34", DstPort: 443, Proto: "tcp", ConnCount: 3,
+	}
+	nodes, edges := EventToGraph("run1", e)
+
+	epKey := EndpointKey("93.184.216.34", 443)
+	var ep *Node
+	for i := range nodes {
+		if nodes[i].Key == epKey {
+			ep = &nodes[i]
+		}
+	}
+	if ep == nil {
+		t.Fatalf("no Endpoint node with key %q; nodes=%v", epKey, nodes)
+	}
+	if ep.Labels[0] != LabelEndpoint {
+		t.Errorf("label = %v, want %s", ep.Labels, LabelEndpoint)
+	}
+	if ep.Properties["ip"] != "93.184.216.34" || ep.Properties["port"] != uint16(443) || ep.Properties["proto"] != "tcp" {
+		t.Errorf("endpoint props = %v", ep.Properties)
+	}
+
+	found := false
+	for _, ed := range edges {
+		if ed.Type == EdgeConnected && ed.FromKey == ProcessKey("run1", 100) && ed.ToKey == epKey {
+			found = true
+			if ed.Properties["count"] != int64(3) {
+				t.Errorf("CONNECTED count = %v, want 3", ed.Properties["count"])
+			}
+		}
+	}
+	if !found {
+		t.Errorf("no CONNECTED edge proc->endpoint; edges=%v", edges)
+	}
+}
+
+func TestEventToGraph_DNS(t *testing.T) {
+	e := collector.BehaviorEvent{
+		Kind: collector.EventDNS, PID: 100, Domain: "example.com", ResolveCount: 2,
+	}
+	nodes, edges := EventToGraph("run1", e)
+	dk := DomainKey("example.com")
+	var dn *Node
+	for i := range nodes {
+		if nodes[i].Key == dk {
+			dn = &nodes[i]
+		}
+	}
+	if dn == nil || dn.Labels[0] != LabelDomain || dn.Properties["name"] != "example.com" {
+		t.Fatalf("Domain node wrong: %v", nodes)
+	}
+	found := false
+	for _, ed := range edges {
+		if ed.Type == EdgeResolved && ed.FromKey == ProcessKey("run1", 100) && ed.ToKey == dk {
+			found = true
+			if ed.Properties["count"] != int64(2) {
+				t.Errorf("RESOLVED count = %v, want 2", ed.Properties["count"])
+			}
+		}
+	}
+	if !found {
+		t.Errorf("no RESOLVED edge; edges=%v", edges)
+	}
+}
+
 func TestEventToGraph_FileActivityIsPerRunNodeWithNoProcessLeak(t *testing.T) {
 	e := collector.BehaviorEvent{
 		Kind: collector.EventFileActivity, Path: "/data/doc.txt",
@@ -217,4 +284,53 @@ func TestEventToGraph_FileActivityIsPerRunNodeWithNoProcessLeak(t *testing.T) {
 	if edges[0].Type != EdgePartOf || edges[0].FromKey != wantKey || edges[0].ToKey != RunKey("runX") {
 		t.Errorf("edge = %+v, want PART_OF %s -> %s", edges[0], wantKey, RunKey("runX"))
 	}
+}
+
+func TestEventToGraph_ResolverContact(t *testing.T) {
+	e := collector.BehaviorEvent{
+		Kind: collector.EventResolverContact, PID: 100, Resolver: "systemd-resolved", ResolverCount: 3,
+	}
+	nodes, edges := EventToGraph("run1", e)
+	rk := ResolverKey("systemd-resolved")
+	if rk != "resolver:systemd-resolved" {
+		t.Fatalf("ResolverKey = %q", rk)
+	}
+	n := 0
+	for _, nd := range nodes {
+		if nd.Key == rk {
+			n++
+			if nd.Labels[0] != LabelResolver || nd.Properties["name"] != "systemd-resolved" || nd.Properties[PropKey] != rk {
+				t.Errorf("Resolver node wrong: %v", nd)
+			}
+		}
+	}
+	if n != 1 {
+		t.Fatalf("want exactly one Resolver node, got %d; nodes=%v", n, nodes)
+	}
+	found := 0
+	for _, ed := range edges {
+		if ed.Type == EdgeResolvedVia && ed.FromKey == ProcessKey("run1", 100) && ed.ToKey == rk {
+			found++
+			if ed.Properties["count"] != int64(3) {
+				t.Errorf("RESOLVED_VIA count = %v, want 3", ed.Properties["count"])
+			}
+		}
+	}
+	if found != 1 {
+		t.Errorf("want one RESOLVED_VIA edge, got %d; edges=%v", found, edges)
+	}
+}
+
+func TestEventToGraph_ResolverContactZeroCountIsOne(t *testing.T) {
+	e := collector.BehaviorEvent{Kind: collector.EventResolverContact, PID: 100, Resolver: "systemd-resolved"}
+	_, edges := EventToGraph("run1", e)
+	for _, ed := range edges {
+		if ed.Type == EdgeResolvedVia {
+			if ed.Properties["count"] != int64(1) {
+				t.Errorf("count = %v, want 1", ed.Properties["count"])
+			}
+			return
+		}
+	}
+	t.Errorf("no RESOLVED_VIA edge; edges=%v", edges)
 }

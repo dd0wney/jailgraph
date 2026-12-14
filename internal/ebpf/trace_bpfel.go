@@ -13,6 +13,22 @@ import (
 	"github.com/cilium/ebpf"
 )
 
+type traceConnKey struct {
+	_      structs.HostLayout
+	Tgid   uint32
+	Family uint32
+	Dport  uint16
+	Pad    uint16
+	Daddr  [16]uint8
+}
+
+type traceConnStat struct {
+	_     structs.HostLayout
+	Count uint64
+	Proto uint32
+	Pad   uint32
+}
+
 type tracePathBuf struct {
 	_    structs.HostLayout
 	Path [256]int8
@@ -26,6 +42,32 @@ type traceWriteStat struct {
 	Sample    [256]uint8
 	_         [4]byte
 }
+
+// Names of all BPF objects in the ELF.
+//
+// Used for safe lookups in a Collection or CollectionSpec.
+const (
+	traceMapConnStats       = "conn_stats"
+	traceMapEvents          = "events"
+	traceMapLauncher        = "launcher"
+	traceMapResolverStats   = "resolver_stats"
+	traceMapSeen            = "seen"
+	traceMapSeenCaps        = "seen_caps"
+	traceMapTracked         = "tracked"
+	traceMapWritePaths      = "write_paths"
+	traceMapWriteStats      = "write_stats"
+	traceProgHandleCap      = "handle_cap"
+	traceProgHandleConnect  = "handle_connect"
+	traceProgHandleDnsSend  = "handle_dns_send"
+	traceProgHandleExec     = "handle_exec"
+	traceProgHandleFork     = "handle_fork"
+	traceProgHandleOpen     = "handle_open"
+	traceProgHandleRename   = "handle_rename"
+	traceProgHandleSysEnter = "handle_sys_enter"
+	traceProgHandleUnlink   = "handle_unlink"
+	traceProgHandleUnshare  = "handle_unshare"
+	traceProgHandleWrite    = "handle_write"
+)
 
 // loadTrace returns the embedded CollectionSpec for trace.
 func loadTrace() (*ebpf.CollectionSpec, error) {
@@ -47,7 +89,7 @@ func loadTrace() (*ebpf.CollectionSpec, error) {
 //	*traceMaps
 //
 // See ebpf.CollectionSpec.LoadAndAssign documentation for details.
-func loadTraceObjects(obj interface{}, opts *ebpf.CollectionOptions) error {
+func loadTraceObjects(obj any, opts *ebpf.CollectionOptions) error {
 	spec, err := loadTrace()
 	if err != nil {
 		return err
@@ -70,6 +112,8 @@ type traceSpecs struct {
 // It can be passed ebpf.CollectionSpec.Assign.
 type traceProgramSpecs struct {
 	HandleCap      *ebpf.ProgramSpec `ebpf:"handle_cap"`
+	HandleConnect  *ebpf.ProgramSpec `ebpf:"handle_connect"`
+	HandleDnsSend  *ebpf.ProgramSpec `ebpf:"handle_dns_send"`
 	HandleExec     *ebpf.ProgramSpec `ebpf:"handle_exec"`
 	HandleFork     *ebpf.ProgramSpec `ebpf:"handle_fork"`
 	HandleOpen     *ebpf.ProgramSpec `ebpf:"handle_open"`
@@ -84,13 +128,15 @@ type traceProgramSpecs struct {
 //
 // It can be passed ebpf.CollectionSpec.Assign.
 type traceMapSpecs struct {
-	Events     *ebpf.MapSpec `ebpf:"events"`
-	Launcher   *ebpf.MapSpec `ebpf:"launcher"`
-	Seen       *ebpf.MapSpec `ebpf:"seen"`
-	SeenCaps   *ebpf.MapSpec `ebpf:"seen_caps"`
-	Tracked    *ebpf.MapSpec `ebpf:"tracked"`
-	WritePaths *ebpf.MapSpec `ebpf:"write_paths"`
-	WriteStats *ebpf.MapSpec `ebpf:"write_stats"`
+	ConnStats     *ebpf.MapSpec `ebpf:"conn_stats"`
+	Events        *ebpf.MapSpec `ebpf:"events"`
+	Launcher      *ebpf.MapSpec `ebpf:"launcher"`
+	ResolverStats *ebpf.MapSpec `ebpf:"resolver_stats"`
+	Seen          *ebpf.MapSpec `ebpf:"seen"`
+	SeenCaps      *ebpf.MapSpec `ebpf:"seen_caps"`
+	Tracked       *ebpf.MapSpec `ebpf:"tracked"`
+	WritePaths    *ebpf.MapSpec `ebpf:"write_paths"`
+	WriteStats    *ebpf.MapSpec `ebpf:"write_stats"`
 }
 
 // traceVariableSpecs contains global variables before they are loaded into the kernel.
@@ -119,19 +165,23 @@ func (o *traceObjects) Close() error {
 //
 // It can be passed to loadTraceObjects or ebpf.CollectionSpec.LoadAndAssign.
 type traceMaps struct {
-	Events     *ebpf.Map `ebpf:"events"`
-	Launcher   *ebpf.Map `ebpf:"launcher"`
-	Seen       *ebpf.Map `ebpf:"seen"`
-	SeenCaps   *ebpf.Map `ebpf:"seen_caps"`
-	Tracked    *ebpf.Map `ebpf:"tracked"`
-	WritePaths *ebpf.Map `ebpf:"write_paths"`
-	WriteStats *ebpf.Map `ebpf:"write_stats"`
+	ConnStats     *ebpf.Map `ebpf:"conn_stats"`
+	Events        *ebpf.Map `ebpf:"events"`
+	Launcher      *ebpf.Map `ebpf:"launcher"`
+	ResolverStats *ebpf.Map `ebpf:"resolver_stats"`
+	Seen          *ebpf.Map `ebpf:"seen"`
+	SeenCaps      *ebpf.Map `ebpf:"seen_caps"`
+	Tracked       *ebpf.Map `ebpf:"tracked"`
+	WritePaths    *ebpf.Map `ebpf:"write_paths"`
+	WriteStats    *ebpf.Map `ebpf:"write_stats"`
 }
 
 func (m *traceMaps) Close() error {
 	return _TraceClose(
+		m.ConnStats,
 		m.Events,
 		m.Launcher,
+		m.ResolverStats,
 		m.Seen,
 		m.SeenCaps,
 		m.Tracked,
@@ -151,6 +201,8 @@ type traceVariables struct {
 // It can be passed to loadTraceObjects or ebpf.CollectionSpec.LoadAndAssign.
 type tracePrograms struct {
 	HandleCap      *ebpf.Program `ebpf:"handle_cap"`
+	HandleConnect  *ebpf.Program `ebpf:"handle_connect"`
+	HandleDnsSend  *ebpf.Program `ebpf:"handle_dns_send"`
 	HandleExec     *ebpf.Program `ebpf:"handle_exec"`
 	HandleFork     *ebpf.Program `ebpf:"handle_fork"`
 	HandleOpen     *ebpf.Program `ebpf:"handle_open"`
@@ -164,6 +216,8 @@ type tracePrograms struct {
 func (p *tracePrograms) Close() error {
 	return _TraceClose(
 		p.HandleCap,
+		p.HandleConnect,
+		p.HandleDnsSend,
 		p.HandleExec,
 		p.HandleFork,
 		p.HandleOpen,

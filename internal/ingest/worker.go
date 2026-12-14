@@ -22,6 +22,7 @@ const DefaultBatchSize = 1000
 var sharedLabels = []string{
 	model.LabelBinary, model.LabelSyscall, model.LabelFile,
 	model.LabelCapability, model.LabelNamespace,
+	model.LabelEndpoint, model.LabelDomain, model.LabelResolver,
 }
 
 // Stats summarises a flush. Every non-created item is accounted for here and in
@@ -134,6 +135,7 @@ func (w *Worker) createRunNode(ctx context.Context, sess *run.Session) error {
 		"lossy":         sess.Lossy,
 		"coverage":      coverage,
 		"write_capture": sess.WriteCapture,
+		"net_capture":   sess.NetCapture,
 		model.PropKey:   key,
 	}
 	if !sess.EndedAt.IsZero() {

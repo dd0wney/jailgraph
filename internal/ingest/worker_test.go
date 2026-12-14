@@ -211,6 +211,47 @@ func TestFlush_EmptyGraph(t *testing.T) {
 	}
 }
 
+func TestCreateRunNode_NetCapture(t *testing.T) {
+	tests := []struct {
+		name       string
+		netCapture bool
+		binary     string
+		want       bool
+	}{
+		{"ebpf sets net_capture true", true, "/usr/bin/curl", true},
+		// seccomp/esf/replay sessions never set NetCapture; the Run node must
+		// record that explicitly (false), not omit the property.
+		{"seccomp defaults false", false, "/bin/sh", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := &fakeClient{}
+			w := NewWorker(f, quietLogger())
+			sess := run.New(tt.binary, time.Unix(0, 0))
+			sess.NetCapture = tt.netCapture
+
+			if err := w.createRunNode(context.Background(), sess); err != nil {
+				t.Fatalf("createRunNode: %v", err)
+			}
+
+			var runNode graphdb.NodeRequest
+			var found bool
+			for i := range f.createdNodes {
+				if len(f.createdNodes[i].Labels) == 1 && f.createdNodes[i].Labels[0] == model.LabelRun {
+					runNode = f.createdNodes[i]
+					found = true
+				}
+			}
+			if !found {
+				t.Fatal("Run node not created")
+			}
+			if nc, ok := runNode.Properties["net_capture"].(bool); !ok || nc != tt.want {
+				t.Errorf("net_capture property = %v, want %v (present, not absent)", runNode.Properties["net_capture"], tt.want)
+			}
+		})
+	}
+}
+
 func TestFlush_ChunkingAcrossMultipleBatches(t *testing.T) {
 	// batchSize 2 with a sample graph (>2 nodes) must create every node across
 	// multiple batches and resolve all edges.
@@ -278,5 +319,60 @@ func TestFlush_QuarantinesEdgeWithDroppedEndpoint(t *testing.T) {
 		if e.Type == model.EdgeOpened {
 			t.Error("OPENED edge to a dropped node should not have been sent")
 		}
+	}
+}
+
+// TestFlush_DeduplicatesNetworkNodesAgainstPriorRun guards the content-keyed
+// network labels. Each is "one shared node across runs" by design; if its label
+// is missing from sharedLabels the cache never learns the prior node and every
+// run mints a duplicate (observed on the box: three Endpoint nodes for one
+// ip:port after three runs).
+func TestFlush_DeduplicatesNetworkNodesAgainstPriorRun(t *testing.T) {
+	tests := []struct {
+		label string
+		key   string
+		event collector.BehaviorEvent
+	}{
+		{
+			label: model.LabelEndpoint,
+			key:   model.EndpointKey("104.20.23.154", 443),
+			event: collector.BehaviorEvent{Kind: collector.EventConnect, PID: 10, DstIP: "104.20.23.154", DstPort: 443, Proto: "tcp", ConnCount: 1},
+		},
+		{
+			label: model.LabelDomain,
+			key:   model.DomainKey("example.com"),
+			event: collector.BehaviorEvent{Kind: collector.EventDNS, PID: 10, Domain: "example.com", ResolveCount: 1},
+		},
+		{
+			label: model.LabelResolver,
+			key:   model.ResolverKey("systemd-resolved"),
+			event: collector.BehaviorEvent{Kind: collector.EventResolverContact, PID: 10, Resolver: "systemd-resolved", ResolverCount: 1},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.label, func(t *testing.T) {
+			const priorID = 999
+			f := &fakeClient{
+				existing: map[string][]*graphdb.NodeResponse{
+					tt.label: {{ID: priorID, Properties: map[string]any{model.PropKey: tt.key}}},
+				},
+			}
+			w := NewWorker(f, quietLogger(), WithCacheRebuild(true))
+			sess := run.New("/bin/sh", time.Unix(0, 0))
+			b := buildSampleGraph(sess.ID)
+			b.Add(tt.event)
+
+			if _, err := w.Flush(context.Background(), sess, b); err != nil {
+				t.Fatalf("Flush: %v", err)
+			}
+			for _, n := range f.createdNodes {
+				if n.Properties[model.PropKey] == tt.key {
+					t.Fatalf("created a duplicate %s node for %q; want the prior node reused", tt.label, tt.key)
+				}
+			}
+			if id, ok := w.cache.Get(tt.key); !ok || id != priorID {
+				t.Errorf("%q resolved to %d/%v, want %d/true", tt.key, id, ok, priorID)
+			}
+		})
 	}
 }
