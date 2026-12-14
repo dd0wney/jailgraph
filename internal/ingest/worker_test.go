@@ -321,3 +321,58 @@ func TestFlush_QuarantinesEdgeWithDroppedEndpoint(t *testing.T) {
 		}
 	}
 }
+
+// TestFlush_DeduplicatesNetworkNodesAgainstPriorRun guards the content-keyed
+// network labels. Each is "one shared node across runs" by design; if its label
+// is missing from sharedLabels the cache never learns the prior node and every
+// run mints a duplicate (observed on the box: three Endpoint nodes for one
+// ip:port after three runs).
+func TestFlush_DeduplicatesNetworkNodesAgainstPriorRun(t *testing.T) {
+	tests := []struct {
+		label string
+		key   string
+		event collector.BehaviorEvent
+	}{
+		{
+			label: model.LabelEndpoint,
+			key:   model.EndpointKey("104.20.23.154", 443),
+			event: collector.BehaviorEvent{Kind: collector.EventConnect, PID: 10, DstIP: "104.20.23.154", DstPort: 443, Proto: "tcp", ConnCount: 1},
+		},
+		{
+			label: model.LabelDomain,
+			key:   model.DomainKey("example.com"),
+			event: collector.BehaviorEvent{Kind: collector.EventDNS, PID: 10, Domain: "example.com", ResolveCount: 1},
+		},
+		{
+			label: model.LabelResolver,
+			key:   model.ResolverKey("systemd-resolved"),
+			event: collector.BehaviorEvent{Kind: collector.EventResolverContact, PID: 10, Resolver: "systemd-resolved", ResolverCount: 1},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.label, func(t *testing.T) {
+			const priorID = 999
+			f := &fakeClient{
+				existing: map[string][]*graphdb.NodeResponse{
+					tt.label: {{ID: priorID, Properties: map[string]any{model.PropKey: tt.key}}},
+				},
+			}
+			w := NewWorker(f, quietLogger(), WithCacheRebuild(true))
+			sess := run.New("/bin/sh", time.Unix(0, 0))
+			b := buildSampleGraph(sess.ID)
+			b.Add(tt.event)
+
+			if _, err := w.Flush(context.Background(), sess, b); err != nil {
+				t.Fatalf("Flush: %v", err)
+			}
+			for _, n := range f.createdNodes {
+				if n.Properties[model.PropKey] == tt.key {
+					t.Fatalf("created a duplicate %s node for %q; want the prior node reused", tt.label, tt.key)
+				}
+			}
+			if id, ok := w.cache.Get(tt.key); !ok || id != priorID {
+				t.Errorf("%q resolved to %d/%v, want %d/true", tt.key, id, ok, priorID)
+			}
+		})
+	}
+}
