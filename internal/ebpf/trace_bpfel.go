@@ -43,6 +43,31 @@ type traceWriteStat struct {
 	_         [4]byte
 }
 
+// Names of all BPF objects in the ELF.
+//
+// Used for safe lookups in a Collection or CollectionSpec.
+const (
+	traceMapConnStats       = "conn_stats"
+	traceMapEvents          = "events"
+	traceMapLauncher        = "launcher"
+	traceMapSeen            = "seen"
+	traceMapSeenCaps        = "seen_caps"
+	traceMapTracked         = "tracked"
+	traceMapWritePaths      = "write_paths"
+	traceMapWriteStats      = "write_stats"
+	traceProgHandleCap      = "handle_cap"
+	traceProgHandleConnect  = "handle_connect"
+	traceProgHandleDnsSend  = "handle_dns_send"
+	traceProgHandleExec     = "handle_exec"
+	traceProgHandleFork     = "handle_fork"
+	traceProgHandleOpen     = "handle_open"
+	traceProgHandleRename   = "handle_rename"
+	traceProgHandleSysEnter = "handle_sys_enter"
+	traceProgHandleUnlink   = "handle_unlink"
+	traceProgHandleUnshare  = "handle_unshare"
+	traceProgHandleWrite    = "handle_write"
+)
+
 // loadTrace returns the embedded CollectionSpec for trace.
 func loadTrace() (*ebpf.CollectionSpec, error) {
 	reader := bytes.NewReader(_TraceBytes)
@@ -63,7 +88,7 @@ func loadTrace() (*ebpf.CollectionSpec, error) {
 //	*traceMaps
 //
 // See ebpf.CollectionSpec.LoadAndAssign documentation for details.
-func loadTraceObjects(obj interface{}, opts *ebpf.CollectionOptions) error {
+func loadTraceObjects(obj any, opts *ebpf.CollectionOptions) error {
 	spec, err := loadTrace()
 	if err != nil {
 		return err
