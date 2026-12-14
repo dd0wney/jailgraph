@@ -28,42 +28,31 @@ with no errors. Check them in this order — #1 is the one most likely to make
 DNS capture look "done" in this codebase but produce zero :Domain nodes on
 real traffic.
 
-### 1. ITER_UBUF may make DNS capture silently no-op (HIGHEST PRIORITY)
+### 1. ITER_UBUF / ITER_IOVEC payload read (fixed in code; confirm first)
 
-The `udp_sendmsg` hook reads the query payload via
-`BPF_CORE_READ(iov, iov_base)` off `msg->msg_iter.__iov`. That code path
-assumes the iterator is in the classic `ITER_IOVEC` state, where `__iov` is a
-real `struct iovec *` pointing at kernel-visible iovec structs.
+The `udp_sendmsg` hook originally read the query payload only via
+`msg->msg_iter.__iov`, which assumes the classic `ITER_IOVEC` state. A
+single-buffer `write()`/`send()`/`sendmsg()` (the glibc resolver's common path)
+builds an **`ITER_UBUF`** iterator, whose union slot holds the user buffer
+address itself. Reading it as an iovec pointer failed, so the hook returned 0
+cleanly: no EVENT_DNS, no :Domain node, nothing in the error log.
 
-On modern kernels, the common single-buffer `sendto()`/`sendmsg()` fast path
-uses **`ITER_UBUF`** instead. In that state the `__iov`/`__ubuf` union slot
-does not hold an iovec pointer — it holds (or aliases) the **user buffer
-address directly**. Reading it as `struct iovec` and then doing
-`BPF_CORE_READ(iov, iov_base)` on the result reads *through* a user pointer
-that was never a valid `iovec*`, so the hook either reads garbage, reads a
-zero/null base (and bails via the `!base` check), or reads unrelated memory.
-Either way: **no ringbuf submit, no EVENT_DNS, no :Domain node — and nothing
-in the run's error log, because the hook returns 0 cleanly.** This is a
-silent no-op, not a crash or a logged failure.
+The hook now branches on `iter_type` via `dns_payload()` in `trace.bpf.c`:
+`ITER_UBUF` reads `iter->ubuf` + `iter->count`, `ITER_IOVEC` reads the first
+iovec, and other kinds are skipped. The enum values are CO-RE relocated. This
+has compiled and passed CI but has **not been loaded into a kernel** yet.
 
-**Box step:**
-1. Run step 1 below (`curl https://example.com`, which does a real
-   plaintext DNS resolution via the system resolver).
-2. Query graphdb for a `:Domain` node named `example.com` for that run.
-3. **If it is absent**, this is not proof DNS didn't happen — it may be proof
-   the hook silently no-op'd. Before concluding anything:
-   - Inspect `msg->msg_iter.iter_type` (or the CO-RE equivalent field, check
-     `vmlinux.h` for the running kernel) at hook entry to confirm which state
-     the iterator was actually in.
-   - If it reads `ITER_UBUF`, add a branch that reads the user address via
-     the `__ubuf`/`ubuf` union member directly (`bpf_probe_read_user` against
-     that address, not through a synthesized `iovec`), instead of assuming
-     `ITER_IOVEC` layout unconditionally.
-   - Re-run step 1 after the fix and re-confirm the :Domain node appears.
-4. Do **not** report N4 (DNS capture) validated until this specific check has
-   been done — a clean run with no errors and no :Domain node is exactly what
-   this failure mode looks like, and is easy to misread as "the target just
-   didn't do DNS."
+**Box step (run before the scenarios below):**
+1. Run the discriminating integration test, which drives one DNS query down
+   each iterator kind:
+   `sudo go test ./internal/ebpf/ -tags linux_integration -run TestEBPF_DNSCaptureBothIterKinds -count=1 -v`
+2. Both subtests (`ubuf`, `iovec`) must pass. If `ubuf` fails and `iovec`
+   passes, the UBUF branch is not taking effect on this kernel: check
+   `enum iter_type` and the `iov_iter` layout in the running kernel's BTF.
+3. Then run scenario 1 and confirm a `:Domain` node for `example.com`.
+4. Do **not** report N4 (DNS capture) validated until the test passes and the
+   :Domain node is present. A clean run with no :Domain node is exactly what
+   this failure mode looks like.
 
 ### 2. Unconnected sendto() is not captured
 
@@ -159,7 +148,6 @@ piece of the spec (N1–N4, malware network axis, anomaly endpoints dimension).
   indistinguishable in the graph from the raw-IP-no-DNS case in scenario 3.
   This is a known, accepted blind spot (documented in the network-capture
   plan), not a bug to chase on the box.
-- If runtime risk #1 (ITER_UBUF) turns out to affect this kernel, DNS capture
-  (N4) is not validated until the fix lands and scenario 1 is re-run
-  end-to-end. Do not report N4 "validated on hardware" on the strength of a
+- DNS capture (N4) is not validated until `TestEBPF_DNSCaptureBothIterKinds`
+  passes on the box and scenario 1 is re-run end-to-end. Do not report N4 "validated on hardware" on the strength of a
   clean run alone — the :Domain node must actually be present.
