@@ -35,13 +35,14 @@ TWO open PRs; merge #11 first:
   suppresses the category. Validated on the box: curl run no longer fires
   `network`; a pre-fix run still does.
 
-  Scenario 1 done 2026-12-14 (curl: endpoints + :Resolver; dig: :Domain).
+  All four runbook scenarios PASS on the box (2026-12-14). Scenario 2 also
+  found that Endpoint/Domain/Resolver were missing from ingest sharedLabels,
+  so every run duplicated those shared nodes; fixed with a unit test and
+  confirmed on the box.
 
-NEXT STEP, then PR #10 is ready to merge:
-1. Run scenario 3 (raw-IP curl) in the runbook. It is the true-positive
-   control for the resolver fix: `network` MUST still fire, and the run must
-   have no :Resolver node.
-2. Run scenarios 2 (beacon dedup) and 4 (seccomp -> dimension absent).
+NEXT STEP: merge PR #11, then PR #10. The sharedLabels fix is confirmed on
+the box (two runs to 1.1.1.1:443 -> one Endpoint node). Nothing else in the
+runbook is open.
 
 NEXT TASK after PR #10: a uprobe on glibc getaddrinfo() to record the queried
 host name in the traced process. It restores :Domain nodes on systemd-resolved
@@ -62,6 +63,14 @@ with JWT_SECRET and ADMIN_PASSWORD set (both required) and
 POST /auth/login, then create the key at POST /api/v1/apikeys with
 {"name","permissions":["read","write"],"expires_in":<seconds>}. graphdb's
 docs/API.md gives /auth/api-keys and a string expires_in: both are wrong.
+
+Found during validation, outside network scope (not in PR #10):
+- seccomp runs quarantine some SPAWNED edges (unresolved parent process node).
+- anomaly's file dimension compares runs across backends with no coverage
+  gate: a seccomp run reported 46 "novel" files (for example libc) against an
+  eBPF baseline.
+- Runs as root under sudo fire `privesc` (CAP_SYS_ADMIN) and `credentials`
+  (/root/.ssh/known_hosts) on a plain curl, which alone gives High.
 
 Known phase-1 gaps (documented in PR #10, not blockers): unconnected sendto()
 to :53 uncaptured; IPv4 transport only (no udpv6_sendmsg hook); the DNS sample

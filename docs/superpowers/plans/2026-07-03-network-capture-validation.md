@@ -171,6 +171,13 @@ piece of the spec (N1–N4, malware network axis, anomaly endpoints dimension).
 - Expect: ONE :Endpoint node; CONNECTED.count climbs with the loop count; the
   ringbuf is not flooded (no drop counter on the Run for connects — they fold
   in-kernel).
+- The fold is per (process, destination), so the loop must run in ONE
+  process. A shell loop of `curl` starts a new process each time and gives one
+  edge of count 1 per process. Use one process instead, for example:
+  `python3 -c 'import socket,time
+  for i in range(30): socket.create_connection(("104.20.23.154",443),timeout=3).close(); time.sleep(0.2)'`
+- Result 2026-12-14: one CONNECTED edge with count 30; Run lossy=false, no
+  drop counter. PASS.
 
 ### 3. Raw-IP egress → malware no-DNS signal
 - Run: `sudo /tmp/jgws/jailgraph-bin learn --collector ebpf --api-key "$(cat /tmp/jgws/smoke.key)" -- curl -s -m 5 -o /dev/null http://104.20.23.154/`
@@ -187,17 +194,38 @@ piece of the spec (N1–N4, malware network axis, anomaly endpoints dimension).
   absence would be suspicious. This is also the true-positive control for
   risk #5: if a :Resolver node appears here, the category is suppressed and
   the fix is too broad.
+- Result 2026-12-14: `network` fired ("connected to 104.20.23.154:80 with no
+  DNS resolution"); the run has no resolvers (`profile` prints no
+  `# resolvers:` line, while the scenario 1 run prints one). PASS.
 
 ### 4. seccomp backend → dimension absent
 - Run the same target under `--collector seccomp`.
 - Then: `jailgraph anomaly --run <id>` against the eBPF baseline.
-- Expect: the endpoints dimension reports "cannot score endpoints — no
-  comparable baseline" (NetCapture false → not comparable), NO false endpoint
-  novelty, exit 0.
+- Expect: NO endpoint finding at all (NetCapture false → the endpoint
+  baseline is empty, and the candidate has no endpoints), NO false endpoint
+  novelty, exit 0. `anomaly` prints "cannot score endpoints — no comparable
+  baseline" only when the candidate HAS endpoints; a seccomp run has none, so
+  the line is absent by design.
 - Also confirm the Run node's `net_capture` property is `false` for this run
   (via the graphdb API or `jailgraph profile --run <id>`), and `true` for the
   eBPF runs in scenarios 1–3 — this is the flag this task (Task 7) adds, and
   it is what gates the "absent" behavior above.
+- Result 2026-12-14: Run net_capture=false, coverage=partial; no endpoint
+  finding; exit 0. PASS. Two findings outside network scope: the seccomp run
+  quarantined 3 SPAWNED edges (unresolved parent process node), and the file
+  dimension reported 46 "novel" files (for example /lib64/libc.so.6) because
+  it compares across backends with no coverage gate.
+
+### Graph integrity check (found during scenario 2)
+Endpoint, Domain and Resolver nodes are content-keyed and must be ONE node per
+key across runs. They were missing from `sharedLabels` in
+internal/ingest/worker.go, so every run created a duplicate (three Endpoint
+nodes for `endpoint:104.20.23.154:443` after three runs). Fixed, with
+`TestFlush_DeduplicatesNetworkNodesAgainstPriorRun`. To check on the box, count
+the nodes for one key after two runs; the count must be 1. Runs ingested
+before the fix keep their duplicates.
+Result 2026-12-14: two runs to 1.1.1.1:443 gave ONE node for
+`endpoint:1.1.1.1:443` (run 2 deduped 88 nodes against 87 for run 1). PASS.
 
 ## Honest caveats confirmed here
 
