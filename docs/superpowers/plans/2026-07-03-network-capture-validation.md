@@ -44,8 +44,12 @@ has compiled and passed CI but has **not been loaded into a kernel** yet.
 
 **Box step (run before the scenarios below):**
 1. Run the discriminating integration test, which drives one DNS query down
-   each iterator kind:
-   `sudo go test ./internal/ebpf/ -tags linux_integration -run TestEBPF_DNSCaptureBothIterKinds -count=1 -v`
+   each iterator kind. Compile unprivileged (Go is at /tmp/go/bin, not on
+   sudo's PATH), then run only the test binary as root:
+   ```
+   /tmp/go/bin/go test -c -tags linux_integration -o /tmp/jgws/ebpf.test ./internal/ebpf/
+   sudo /tmp/jgws/ebpf.test -test.run TestEBPF_DNSCaptureBothIterKinds -test.count 1 -test.v
+   ```
 2. Both subtests (`ubuf`, `iovec`) must pass. If `ubuf` fails and `iovec`
    passes, the UBUF branch is not taking effect on this kernel: check
    `enum iter_type` and the `iov_iter` layout in the running kernel's BTF.
