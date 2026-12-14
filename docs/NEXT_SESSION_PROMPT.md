@@ -1,44 +1,47 @@
 # Next-session prompt
 
 > Singleton — overwritten by each session handoff. For network capture, the
-> source of truth is PR #10 and the runbook it names; the latest
+> source of truth is PRs #10/#11 and the runbook PR #10 names; the latest
 > `SESSION_HANDOFF_*.md` (2026-06-07) predates that work.
 
 ```
 jailgraph `main` has ransomware `detect` (structural + entropy), `malware`
 behaviours, `anomaly` (population LOTL detection, PR #8 merged), and macOS
-(esf) + eBPF + seccomp capture, all runtime-validated on real hardware.
+(esf) + eBPF + seccomp capture, runtime-validated on real hardware (eBPF on
+kernel 7.3+ needs PR #11).
 
-ONE open code thread:
+TWO open PRs; merge #11 first:
+- PR #11 (fix/cilium-ebpf-btf-layout): cilium/ebpf v0.21.0 -> v0.22.0. Kernel
+  7.3 emits a 32-byte BTF header (layout section) that v0.21.0 rejects with
+  "header contains non-zero trailer", so EVERY eBPF collector start failed on
+  this box, `main` included. Validated on hardware 2026-12-14. Merge first.
 - PR #10 (feat/network-capture): network capture phase 1. eBPF egress connects
   (fentry/security_socket_connect, folded in-kernel per (tgid, dest)) + DNS
   queries (fentry/udp_sendmsg, qname parsed in userspace) -> :Endpoint/CONNECTED
   and :Domain/RESOLVED in the graph. Consumers: `malware` network category
   (public egress with no DNS), `anomaly` endpoints dimension (gated on the
-  per-run `net_capture` flag). CI green on a4a11b4.
+  per-run `net_capture` flag). PR #11 is merged into it (d2b4dc1); once #11
+  lands on main, #10's diff shows only its own changes.
 
-  The eBPF program has NEVER been loaded into a kernel. Do not merge until the
-  box validation passes.
+  ITER_UBUF bug fixed (a049b2c) and validated on kernel 7.3.8 (2026-12-14):
+  pre-fix code fails the `ubuf` subtest of TestEBPF_DNSCaptureBothIterKinds,
+  d2b4dc1 passes it and every other TestEBPF_* test.
 
-  The ITER_UBUF bug is fixed in code (a049b2c): the DNS hook read only
-  msg_iter.__iov, so a single-buffer send (the glibc resolver's common path)
-  silently captured nothing. dns_payload() now branches on iter_type.
+NEXT STEP: the end-to-end scenarios in
+docs/superpowers/plans/2026-07-03-network-capture-validation.md (not yet run).
+1. Recreate /tmp/jgws: rebuild jailgraph-bin, start graphdb on :8080, key in
+   smoke.key (runbook header).
+2. Run the scenarios; confirm the :Domain node for example.com. A clean run
+   with no :Domain node is the silent-failure signature, not "no DNS
+   happened". Check /etc/resolv.conf for v6 nameservers first (the hook is
+   IPv4-transport only).
+3. Then PR #10 is ready to merge.
 
-NEXT STEP — validate on the box, following
-docs/superpowers/plans/2026-07-03-network-capture-validation.md:
-1. Pull feat/network-capture; rebuild /tmp/jgws/jailgraph-bin.
-2. Run TestEBPF_DNSCaptureBothIterKinds FIRST (commands in runbook risk #1).
-   Both subtests (ubuf, iovec) must pass. ubuf failing alone = the UBUF branch
-   is not taking effect on this kernel.
-3. Run the end-to-end scenarios; confirm the :Domain node for example.com.
-   A clean run with no :Domain node is the silent-failure signature, not
-   "no DNS happened". Check /etc/resolv.conf for v6 nameservers first (the
-   hook is IPv4-transport only).
-
-Box: 10.10.2.243, staged in /tmp/jgws (graphdb :8080, smoke.key,
-jailgraph-bin), Go at /tmp/go/bin. Staged as of 2026-06-07 and /tmp may have
-been cleared since: check before relying on it. Privileged runs need the
-YubiKey.
+Box = this workstation (10.10.2.243, hostname `fedora`, kernel 7.3.8). Go is
+/usr/local/go/bin/go. /tmp is cleared between boots, so /tmp/jgws must be
+recreated each time. Only podman is installed (Makefile targets call docker).
+Privileged runs need the YubiKey: compile test binaries unprivileged, run only
+the binary under sudo (runbook header has the commands).
 
 Known phase-1 gaps (documented in PR #10, not blockers): unconnected sendto()
 to :53 uncaptured; IPv4 transport only (no udpv6_sendmsg hook); the DNS sample

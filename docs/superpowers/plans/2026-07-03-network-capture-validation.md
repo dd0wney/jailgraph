@@ -1,12 +1,26 @@
 # Network capture — on-hardware validation runbook
 
-Box: 10.10.2.243 (ddowney), YubiKey sudo for privileged eBPF. Staging: /tmp/jgws
-(graphdb on :8080, key in smoke.key, jailgraph-bin). Rebuild:
-`/tmp/go/bin/go build -o /tmp/jgws/jailgraph-bin ./cmd/jailgraph`.
+Box: the development workstation itself (10.10.2.243, hostname `fedora`,
+kernel 7.3.8 as of 2026-12-14). YubiKey sudo for privileged eBPF. Go is
+`/usr/local/go/bin/go` (on the user's PATH; do not assume it is on sudo's).
 
-Regenerate eBPF bindings first if trace.bpf.c changed (needs docker/clang):
-`make bpf-generate` then rebuild. Confirm the verifier accepts all hooks
-(no load error from Start) before trusting any result.
+Staging: /tmp/jgws (graphdb on :8080, key in smoke.key, jailgraph-bin). /tmp
+is cleared between boots: as of 2026-12-14 /tmp/jgws did not exist and nothing
+listened on :8080. Recreate it before the scenarios:
+`mkdir -p /tmp/jgws && go build -o /tmp/jgws/jailgraph-bin ./cmd/jailgraph`,
+then start graphdb on :8080 and put its key in /tmp/jgws/smoke.key.
+
+Regenerate eBPF bindings first if trace.bpf.c changed. Only podman is
+installed (the `make bpf-generate` target calls docker):
+`podman build --target bpf-artifacts --output internal/ebpf .` then rebuild.
+Confirm the verifier accepts all hooks (no load error from Start) before
+trusting any result.
+
+Privileged tests: compile unprivileged, run only the binary as root:
+```
+go test -c -tags linux_integration -o /tmp/jgws/ebpf.test ./internal/ebpf/
+sudo /tmp/jgws/ebpf.test -test.run '^TestEBPF_' -test.count 1 -test.v
+```
 
 ## Why this document exists
 
@@ -21,6 +35,15 @@ real hardware**. This runbook is the only place that gets checked. Do not
 skip it and do not report the feature "done" without running it.
 
 ## eBPF runtime risks to verify FIRST on the box
+
+### 0. Kernel BTF header too new for cilium/ebpf (fixed, PR #11)
+
+Every collector start failed on kernel 7.3 with `load vmlinux: parsing .BTF
+header: header contains non-zero trailer`. The kernel's BTF header is 32
+bytes (a layout section follows str_len); cilium/ebpf v0.21.0 accepts only
+the 24-byte header. v0.22.0 parses it. `TestKernelBTFParses` (unprivileged)
+guards this. If a future kernel extends the header again, that test fails
+first, without sudo.
 
 These are known, specific ways the capture can silently produce nothing (or
 wrong data) despite the verifier accepting the program and the run completing
@@ -39,23 +62,24 @@ cleanly: no EVENT_DNS, no :Domain node, nothing in the error log.
 
 The hook now branches on `iter_type` via `dns_payload()` in `trace.bpf.c`:
 `ITER_UBUF` reads `iter->ubuf` + `iter->count`, `ITER_IOVEC` reads the first
-iovec, and other kinds are skipped. The enum values are CO-RE relocated. This
-has compiled and passed CI but has **not been loaded into a kernel** yet.
+iovec, and other kinds are skipped. The enum values are CO-RE relocated.
+
+**Validated 2026-12-14 on kernel 7.3.8** (with cilium/ebpf v0.22.0):
+the pre-fix code (9bc6045) FAILED the `ubuf` subtest (`saw []`) and passed
+`iovec`, which proves both the bug and that the test detects it. The merged
+PR #10 tree (d2b4dc1) passed both subtests and all other `TestEBPF_*` tests.
 
 **Box step (run before the scenarios below):**
-1. Run the discriminating integration test, which drives one DNS query down
-   each iterator kind. Compile unprivileged (Go is at /tmp/go/bin, not on
-   sudo's PATH), then run only the test binary as root:
-   ```
-   /tmp/go/bin/go test -c -tags linux_integration -o /tmp/jgws/ebpf.test ./internal/ebpf/
-   sudo /tmp/jgws/ebpf.test -test.run TestEBPF_DNSCaptureBothIterKinds -test.count 1 -test.v
-   ```
+1. Re-run the discriminating integration test after any change to the hook
+   or on a new kernel. It drives one DNS query down each iterator kind
+   (commands at the top; use `-test.run TestEBPF_DNSCaptureBothIterKinds`).
 2. Both subtests (`ubuf`, `iovec`) must pass. If `ubuf` fails and `iovec`
    passes, the UBUF branch is not taking effect on this kernel: check
    `enum iter_type` and the `iov_iter` layout in the running kernel's BTF.
 3. Then run scenario 1 and confirm a `:Domain` node for `example.com`.
-4. Do **not** report N4 (DNS capture) validated until the test passes and the
-   :Domain node is present. A clean run with no :Domain node is exactly what
+   NOT YET DONE as of 2026-12-14 (no graphdb staged).
+4. Do **not** report N4 (DNS capture) validated end-to-end until the
+   :Domain node is present in the graph. A clean run with no :Domain node is exactly what
    this failure mode looks like.
 
 ### 2. Unconnected sendto() is not captured
