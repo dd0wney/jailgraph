@@ -433,6 +433,34 @@ int BPF_PROG(handle_connect, struct socket *sock, struct sockaddr *address, int 
 #define DNS_PORT 53
 #define DNS_SAMPLE_LEN 256
 
+// dns_payload locates the user buffer a UDP send carries. A single-buffer
+// write()/send()/sendmsg() builds an ITER_UBUF iterator, whose union slot holds
+// the buffer address itself, not a pointer to an iovec: reading it as __iov
+// dereferences user data as a kernel struct, fails, and DNS capture silently
+// no-ops. That is the glibc resolver's common path, so it must be handled.
+// Only a multi-segment sendmsg() stays ITER_IOVEC. Kernel-internal kinds
+// (kvec/bvec) do not come from a traced process's resolver and are skipped.
+// The enum values are CO-RE relocated: they are not stable across kernels.
+static __always_inline int dns_payload(struct iov_iter *iter, void **base, __u64 *len)
+{
+	__u8 kind = BPF_CORE_READ(iter, iter_type);
+
+	if (bpf_core_enum_value_exists(enum iter_type, ITER_UBUF) &&
+	    kind == bpf_core_enum_value(enum iter_type, ITER_UBUF)) {
+		*base = BPF_CORE_READ(iter, ubuf);
+		*len = BPF_CORE_READ(iter, count);
+	} else if (kind == bpf_core_enum_value(enum iter_type, ITER_IOVEC)) {
+		const struct iovec *iov = BPF_CORE_READ(iter, __iov);
+		if (!iov)
+			return -1;
+		*base = BPF_CORE_READ(iov, iov_base);
+		*len = BPF_CORE_READ(iov, iov_len);
+	} else {
+		return -1;
+	}
+	return (*base && *len) ? 0 : -1;
+}
+
 // handle_dns_send samples outbound UDP payloads to port 53 (DNS queries). Like
 // rename/unlink it STREAMS raw bytes over the ringbuf; userspace parses the
 // qname (label decompression is not verifier-friendly). Connected and
@@ -453,15 +481,10 @@ int BPF_PROG(handle_dns_send, struct sock *sk, struct msghdr *msg, size_t len)
 	if (dport != DNS_PORT)
 		return 0;
 
-	// Copy up to DNS_SAMPLE_LEN bytes from the first iovec. msg_iter carries the
-	// user buffer; read its base ptr and length defensively.
-	struct iov_iter *iter = &msg->msg_iter;
-	const struct iovec *iov = BPF_CORE_READ(iter, __iov);
-	if (!iov)
-		return 0;
-	void *base = BPF_CORE_READ(iov, iov_base);
-	__u64 iov_len = BPF_CORE_READ(iov, iov_len);
-	if (!base || iov_len == 0)
+	// Copy up to DNS_SAMPLE_LEN bytes from the first user segment.
+	void *base = NULL;
+	__u64 payload_len = 0;
+	if (dns_payload(&msg->msg_iter, &base, &payload_len) != 0)
 		return 0;
 
 	struct event *e = bpf_ringbuf_reserve(&events, sizeof(*e), 0);
@@ -471,7 +494,7 @@ int BPF_PROG(handle_dns_send, struct sock *sk, struct msghdr *msg, size_t len)
 	e->pid = tgid;
 	e->ppid = 0;
 	e->path[0] = 0;
-	__u32 n = iov_len < DNS_SAMPLE_LEN ? (__u32)iov_len : DNS_SAMPLE_LEN;
+	__u32 n = payload_len < DNS_SAMPLE_LEN ? (__u32)payload_len : DNS_SAMPLE_LEN;
 	if (bpf_probe_read_user(e->path, DNS_SAMPLE_LEN, base) != 0) {
 		bpf_ringbuf_discard(e, 0);
 		return 0;
